@@ -32,6 +32,7 @@ while True:
             "&timezone=Europe/Berlin&forecast_days=1",
             timeout=20,
         ).json()
+        print(data.get("reason"), flush=True)
         now = data["current"]
         day = data["daily"]
         text = (
