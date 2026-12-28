@@ -4,7 +4,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
 import requests
@@ -15,41 +15,42 @@ CHAT_ID = os.environ["CHAT_ID"]
 # Файл для хранения уже отправленных ссылок (чтобы не было дубликатов)
 SEEN_FILE = "seen_links.json"
 
-# Настройки расписания (18:40 по времени Германии)
-TARGET_HOUR = 18
-TARGET_MINUTE = 40
+# Интервал проверки в секундах (3600 секунд = 1 час)
+CHECK_INTERVAL = 3600
 TIMEZONE = ZoneInfo("Europe/Berlin")
 
-# ВРЕМЕННЫЙ ТЕСТ: True = прислать по 1 самой свежей новости с каждого сайта БЕЗ фильтра слов,
-# чтобы убедиться, что бот реально заходит на сайты и видит контент.
+# ВРЕМЕННЫЙ ТЕСТ: True = прислать по 1 самой свежей статье с каждого сайта БЕЗ фильтра слов,
+# чтобы убедиться, что бот заходит на сайты и публикует в канал.
 # После проверки поменяй на False, чтобы работал фильтр по ключевым словам.
 TEST_MODE = True
 
-# Настройка источников: название, ссылка на RSS, ключевые слова (в нижнем регистре)
+# Источники по теме похудения и здоровья
 SOURCES = [
     {
-        "name": "🇺🇦 Кабінет Міністрів України",
-        "url": "https://www.kmu.gov.ua/api/rss",
+        "name": "💪 Лайфхакер | Здоровье",
+        "url": "https://lifehacker.ru/topics/health/feed/",
         "keywords": [
-            "за кордон", "консуль", "паспорт", "військов", "кордон",
-            "німеччин", "громадян", "резерв", "тимчасов", "захист", "документ"
+            "похуд", "вес", "диет", "калори", "питани", "жир", "метаболизм",
+            "трениров", "спорт", "белок", "сахар", "здоров", "сон", "витамин",
+            "фитнес", "кардио", "дефицит"
         ],
     },
     {
-        "name": "🇩🇪 BMI (МВД Германии)",
-        "url": "https://www.bmi.bund.de/SiteGlobals/Functions/RSSFeed/DE/RSSNewsfeed/RSSNewsfeed.xml",
+        "name": "🔬 N+1 | Медицина и здоровье",
+        "url": "https://nplus1.ru/rss",
         "keywords": [
-            "ukraine", "ukrainisch", "geflüchtet", "§ 24", "§24",
-            "aufenthg", "aufenthaltserlaubnis", "vorübergehend", "schutz",
-            "bürgergeld", "fortgeltung", "übergangsverordnung"
+            "похуд", "ожирен", "вес", "диет", "калори", "метаболизм",
+            "питани", "инсулин", "диабет", "холестерин", "микробиом", "здоров",
+            "сон", "физическ"
         ],
     },
     {
-        "name": "🇩🇪 Tagesschau (Новости Германии)",
-        "url": "https://www.tagesschau.de/xml/rss2/",
+        "name": "🩺 Harvard Health Blog",
+        "url": "https://www.health.harvard.edu/blog/feed",
         "keywords": [
-            "ukraine", "ukrainisch", "flüchtling", "§ 24", "§24",
-            "bürgergeld", "aufenthalt", "migrati"
+            "weight", "loss", "diet", "calorie", "nutrition", "fat",
+            "metabolism", "exercise", "fitness", "protein", "sugar",
+            "health", "sleep", "obesity", "gut"
         ],
     },
 ]
@@ -63,8 +64,12 @@ class Ping(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
+        self.wfile.write(b"OK")
 
     do_HEAD = do_GET
+
+    def log_message(self, format, *args):
+        return
 
 
 def load_seen():
@@ -78,22 +83,26 @@ def load_seen():
 
 
 def save_seen(seen_set):
-    # Храним последние 500 ссылок, чтобы файл не разрастался
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(list(seen_set)[-500:], f, ensure_ascii=False)
 
 
 def send_telegram(text):
-    requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        json={
-            "chat_id": CHAT_ID,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": False,
-        },
-        timeout=20,
-    )
+    try:
+        resp = requests.post(
+            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+            json={
+                "chat_id": CHAT_ID,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": False,
+            },
+            timeout=20,
+        )
+        if not resp.ok:
+            print(f"Ошибка Telegram API ({resp.status_code}): {resp.text}", flush=True)
+    except Exception as e:
+        print(f"Не удалось отправить сообщение в Telegram: {e}", flush=True)
 
 
 def matches_keywords(text, keywords):
@@ -101,97 +110,90 @@ def matches_keywords(text, keywords):
     return any(kw in text_lower for kw in keywords)
 
 
-# Запуск пинг-сервера для хостинга
+# Запуск пинг-сервера для Render в отдельном потоке
 port = int(os.environ.get("PORT", 10000))
-server = HTTPServer(("0.0.0.0", port), Ping)
+server = ThreadingHTTPServer(("0.0.0.0", port), Ping)
 threading.Thread(target=server.serve_forever, daemon=True).start()
+print(f"HTTP-сервер запущен на порту {port}", flush=True)
 
 seen_links = load_seen()
-last_run_date = None
 
 print(
-    f"Бот запущен. Ежедневная проверка в {TARGET_HOUR:02d}:{TARGET_MINUTE:02d} (Europe/Berlin). TEST_MODE={TEST_MODE}",
+    f"Бот запущен (Похудение и здоровье). Проверка каждые {CHECK_INTERVAL // 60} мин. TEST_MODE={TEST_MODE}",
     flush=True,
 )
 
 while True:
     now = datetime.now(TIMEZONE)
+    new_found = 0
+    print(f"[{now.strftime('%d.%m.%Y %H:%M')}] Начинаю проверку...", flush=True)
 
-    # Проверяем, наступило ли 18:40 и не запускался ли бот уже сегодня
-    if now.hour == TARGET_HOUR and now.minute == TARGET_MINUTE and last_run_date != now.date():
-        last_run_date = now.date()
-        new_found = 0
-        print(f"[{now.strftime('%d.%m.%Y %H:%M')}] Начинаю ежедневную проверку...", flush=True)
+    for source in SOURCES:
+        try:
+            print(f"Проверяю {source['name']}...", flush=True)
+            r = requests.get(source["url"], headers=HEADERS, timeout=20)
+            r.raise_for_status()
 
-        for source in SOURCES:
-            try:
-                print(f"Проверяю {source['name']}...", flush=True)
-                r = requests.get(source["url"], headers=HEADERS, timeout=20)
-                r.raise_for_status()
+            root = ET.fromstring(r.content)
+            items = root.findall("./channel/item")
 
-                root = ET.fromstring(r.content)
-                items = root.findall("./channel/item")
+            if TEST_MODE and items:
+                item = items[0]
+                title = item.find("title").text if item.find("title") is not None else "Без заголовка"
+                link = item.find("link").text if item.find("link") is not None else source["url"]
+                pub_date = item.find("pubDate").text if item.find("pubDate") is not None else ""
 
-                if TEST_MODE and items:
-                    # В тестовом режиме берём самую первую (свежую) новость без фильтра слов
-                    item = items[0]
-                    title = item.find("title").text if item.find("title") is not None else "Без заголовка"
-                    link = item.find("link").text if item.find("link") is not None else source["url"]
-                    pub_date = item.find("pubDate").text if item.find("pubDate") is not None else ""
+                message = (
+                    f"🧪 <b>ТЕСТ | {source['name']}</b>\n\n"
+                    f"<b>{title}</b>\n\n"
+                    f"🕒 <i>{pub_date}</i>\n"
+                    f'🔗 <a href="{link}">Читать статью</a>'
+                )
+                send_telegram(message)
+                new_found += 1
+                time.sleep(2)
+                continue
 
-                    message = (
-                        f"🧪 <b>ТЕСТ | {source['name']}</b>\n\n"
-                        f"<b>{title}</b>\n\n"
-                        f"🕒 <i>{pub_date}</i>\n"
-                        f'🔗 <a href="{link}">Читать на официальном сайте</a>'
-                    )
-                    send_telegram(message)
-                    new_found += 1
-                    time.sleep(2)
+            for item in items[:25]:
+                title_el = item.find("title")
+                link_el = item.find("link")
+                desc_el = item.find("description")
+                date_el = item.find("pubDate")
+
+                if title_el is None or link_el is None:
                     continue
 
-                for item in items[:25]:  # Проверяем последние 25 записей в ленте
-                    title_el = item.find("title")
-                    link_el = item.find("link")
-                    desc_el = item.find("description")
-                    date_el = item.find("pubDate")
+                title = title_el.text or ""
+                link = link_el.text or ""
+                desc = desc_el.text or "" if desc_el is not None else ""
+                pub_date = date_el.text or "" if date_el is not None else ""
 
-                    if title_el is None or link_el is None:
-                        continue
+                if link in seen_links:
+                    continue
 
-                    title = title_el.text or ""
-                    link = link_el.text or ""
-                    desc = desc_el.text or "" if desc_el is not None else ""
-                    pub_date = date_el.text or "" if date_el is not None else ""
+                if matches_keywords(f"{title} {desc}", source["keywords"]):
+                    seen_links.add(link)
+                    new_found += 1
 
-                    if link in seen_links:
-                        continue
+                    message = (
+                        f"<b>{source['name']}</b>\n\n"
+                        f"<b>{title}</b>\n\n"
+                        f"🕒 <i>{pub_date}</i>\n"
+                        f'🔗 <a href="{link}">Читать статью</a>'
+                    )
+                    send_telegram(message)
+                    time.sleep(2)
+                else:
+                    seen_links.add(link)
 
-                    if matches_keywords(f"{title} {desc}", source["keywords"]):
-                        seen_links.add(link)
-                        new_found += 1
+        except Exception as error:
+            print(f"Ошибка в {source['name']}:", type(error).__name__, error, flush=True)
+            send_telegram(f"⚠️ Ошибка при проверке {source['name']}: {type(error).__name__}")
 
-                        message = (
-                            f"<b>{source['name']}</b>\n\n"
-                            f"<b>{title}</b>\n\n"
-                            f"🕒 <i>{pub_date}</i>\n"
-                            f'🔗 <a href="{link}">Читать на официальном сайте</a>'
-                        )
-                        send_telegram(message)
-                        time.sleep(2)  # Пауза между сообщениями в Telegram
-                    else:
-                        # Запоминаем просмотренную новость, даже если она не подошла по словам
-                        seen_links.add(link)
+        time.sleep(5)
 
-            except Exception as error:
-                print(f"Ошибка в {source['name']}:", type(error).__name__, error, flush=True)
-                send_telegram(f"⚠️ Ошибка при проверке {source['name']}: {type(error).__name__}")
+    save_seen(seen_links)
+    print(f"Проверка завершена. Найдено новых: {new_found}. Следующая через 1 час.", flush=True)
 
-            time.sleep(5)  # Вежливая пауза между разными сайтами
-
-        save_seen(seen_links)
-        print(f"Проверка завершена. Найдено новых: {new_found}.", flush=True)
-
-    # Проверяем время каждые 20 секунд, чтобы не пропустить 18:40
-    time.sleep(20)
+    time.sleep(CHECK_INTERVAL)
     
