@@ -20,39 +20,45 @@ SEEN_FILE = "seen_links.json"
 CHECK_INTERVAL = 3600
 TIMEZONE = ZoneInfo("Europe/Berlin")
 
-# ВРЕМЕННЫЙ ТЕСТ:
-# True = прислать по 1 свежей статье с каждого сайта БЕЗ фильтра слов (для проверки в личке).
-# False = рабочий режим, публикация только статей с нужными ключевыми словами.
+# Лимит публикаций за одну проверку (1 статья в час)
+MAX_POSTS_PER_RUN = 1
+
+# Рабочий режим (False = публикация только по фильтру ключевых слов)
 TEST_MODE = False
 
-# Немецкие источники по теме здоровья, питания и похудения
+# СТРОГИЙ список ключевых слов только про похудение и снижение веса
+WEIGHT_LOSS_KEYWORDS = [
+    "abnehmen",
+    "gewichtsverlust",
+    "gewicht verlieren",
+    "gewicht reduzieren",
+    "diät",
+    "kaloriendefizit",
+    "kalorien",
+    "übergewicht",
+    "adipositas",
+    "fettverbrennung",
+    "bauchfett",
+    "intervallfasten",
+    "fasten",
+    "jo-jo-effekt",
+    "stoffwechsel",
+    "abnehmspritze",
+]
+
+# Немецкие источники
 SOURCES = [
     {
         "name": "🥗 NDR Ratgeber Gesundheit",
         "url": "https://www.ndr.de/ratgeber/gesundheit/index-rss.xml",
-        "keywords": [
-            "abnehmen", "diät", "kalorien", "ernährung", "gewicht",
-            "übergewicht", "fett", "stoffwechsel", "zucker", "bewegung",
-            "fitness", "gesund", "protein", "fasten", "darm", "muskel",
-        ],
     },
     {
         "name": "🩺 FOCUS Gesundheit",
         "url": "https://rss.focus.de/gesundheit/",
-        "keywords": [
-            "abnehmen", "diät", "kalorien", "ernährung", "gewicht",
-            "übergewicht", "adipositas", "fett", "stoffwechsel", "zucker",
-            "bewegung", "fitness", "gesund", "protein", "fasten", "muskel",
-        ],
     },
     {
         "name": "🌿 BR Gesundheit",
         "url": "https://www.br.de/nachrichten/feed/rss/gesundheit/",
-        "keywords": [
-            "abnehmen", "diät", "kalorien", "ernährung", "gewicht",
-            "übergewicht", "fett", "stoffwechsel", "zucker", "bewegung",
-            "fitness", "gesund", "protein", "fasten", "darm", "muskel",
-        ],
     },
 ]
 
@@ -116,9 +122,17 @@ def send_telegram(text):
         print(f"Не удалось отправить сообщение в Telegram: {e}", flush=True)
 
 
-def matches_keywords(text, keywords):
-    text_lower = text.lower()
-    return any(kw in text_lower for kw in keywords)
+def calculate_relevance(title, desc, keywords):
+    """Считает релевантность статьи: совпадения в заголовке дают больше баллов."""
+    title_lower = title.lower()
+    desc_lower = desc.lower()
+    score = 0
+    for kw in keywords:
+        if kw in title_lower:
+            score += 3  # Заголовок важнее
+        elif kw in desc_lower:
+            score += 1
+    return score
 
 
 def main():
@@ -129,13 +143,14 @@ def main():
 
     seen_links = load_seen()
     print(
-        f"Бот запущен. Проверка каждые {CHECK_INTERVAL // 60} мин. TEST_MODE={TEST_MODE}",
+        f"Бот запущен. Проверка каждые {CHECK_INTERVAL // 60} мин. "
+        f"Лимит: {MAX_POSTS_PER_RUN} пост/час. TEST_MODE={TEST_MODE}",
         flush=True,
     )
 
     while True:
         now = datetime.now(TIMEZONE)
-        new_found = 0
+        candidates = []
         print(f"[{now.strftime('%d.%m.%Y %H:%M')}] Начинаю проверку...", flush=True)
 
         for source in SOURCES:
@@ -149,27 +164,6 @@ def main():
 
                 if not items:
                     print(f"Нет записей в {source['name']}", flush=True)
-                    continue
-
-                if TEST_MODE:
-                    item = items[0]
-                    title_el = item.find("title")
-                    link_el = item.find("link")
-                    date_el = item.find("pubDate")
-
-                    title = title_el.text if title_el is not None and title_el.text else "Ohne Titel"
-                    link = link_el.text if link_el is not None and link_el.text else source["url"]
-                    pub_date = date_el.text if date_el is not None and date_el.text else ""
-
-                    message = (
-                        f"🧪 <b>TEST | {source['name']}</b>\n\n"
-                        f"<b>{title}</b>\n\n"
-                        f"🕒 <i>{pub_date}</i>\n"
-                        f'🔗 <a href="{link}">Artikel lesen</a>'
-                    )
-                    send_telegram(message)
-                    new_found += 1
-                    time.sleep(2)
                     continue
 
                 for item in items[:25]:
@@ -189,19 +183,17 @@ def main():
                     if not link or link in seen_links:
                         continue
 
-                    if matches_keywords(f"{title} {desc}", source["keywords"]):
-                        seen_links.add(link)
-                        new_found += 1
-
-                        message = (
-                            f"<b>{source['name']}</b>\n\n"
-                            f"<b>{title}</b>\n\n"
-                            f"🕒 <i>{pub_date}</i>\n"
-                            f'🔗 <a href="{link}">Artikel lesen</a>'
-                        )
-                        send_telegram(message)
-                        time.sleep(2)
+                    score = calculate_relevance(title, desc, WEIGHT_LOSS_KEYWORDS)
+                    if score > 0:
+                        candidates.append({
+                            "score": score,
+                            "source_name": source["name"],
+                            "title": title,
+                            "link": link,
+                            "pub_date": pub_date,
+                        })
                     else:
+                        # Неподходящие статьи сразу помечаем как просмотренные
                         seen_links.add(link)
 
             except Exception as error:
@@ -210,11 +202,31 @@ def main():
                     flush=True,
                 )
 
-            time.sleep(3)
+            time.sleep(2)
+
+        # Сортируем подходящие статьи: сначала с наибольшим количеством совпадений
+        candidates.sort(key=lambda x: x["score"], reverse=True)
+
+        sent_count = 0
+        for article in candidates[:MAX_POSTS_PER_RUN]:
+            message = (
+                f"<b>{article['source_name']}</b>\n\n"
+                f"<b>{article['title']}</b>\n\n"
+                f"🕒 <i>{article['pub_date']}</i>\n"
+                f'🔗 <a href="{article["link"]}">Artikel lesen</a>'
+            )
+            send_telegram(message)
+            seen_links.add(article["link"])
+            sent_count += 1
+            print(
+                f"Отправлено (score={article['score']}): {article['title']}",
+                flush=True,
+            )
 
         save_seen(seen_links)
         print(
-            f"Проверка завершена. Отправлено: {new_found}. Следующая через 1 час.",
+            f"Проверка завершена. Подходящих в очереди: {len(candidates)}. "
+            f"Отправлено: {sent_count}. Следующая через 1 час.",
             flush=True,
         )
         time.sleep(CHECK_INTERVAL)
