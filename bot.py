@@ -1,5 +1,7 @@
+import html
 import json
 import os
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -12,6 +14,10 @@ import requests
 # Переменные окружения из Render
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+
+# Модель Gemini для суммаризации
+GEMINI_MODEL = "gemini-2.5-flash"
 
 # Файл для хранения уже отправленных ссылок (защита от дублей)
 SEEN_FILE = "seen_links.json"
@@ -104,6 +110,51 @@ def save_seen(seen_set):
         print(f"Ошибка сохранения {SEEN_FILE}: {e}", flush=True)
 
 
+def clean_html(text):
+    """Убирает HTML-теги из RSS-описания."""
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def summarize_with_gemini(title, desc):
+    """Делает короткую выжимку статьи на русском языке через Gemini API."""
+    if not GEMINI_API_KEY:
+        print("GEMINI_API_KEY не задан, отправляю без суммаризации.", flush=True)
+        return ""
+
+    clean_desc = clean_html(desc)
+    prompt = (
+        "Ты редактор Telegram-канала про похудение и здоровье. "
+        "На основе заголовка и описания немецкой статьи сделай краткую, "
+        "понятную выжимку на русском языке (2–3 коротких предложения, без воды, "
+        "без markdown-разметки и звёздочек).\n\n"
+        f"Заголовок: {title}\n"
+        f"Описание: {clean_desc}"
+    )
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 250},
+    }
+
+    try:
+        resp = requests.post(url, json=payload, timeout=30)
+        if not resp.ok:
+            print(f"Ошибка Gemini API ({resp.status_code}): {resp.text}", flush=True)
+            return ""
+        data = resp.json()
+        summary = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return html.escape(summary)
+    except Exception as e:
+        print(f"Ошибка суммаризации через Gemini: {e}", flush=True)
+        return ""
+
+
 def send_telegram(text):
     try:
         resp = requests.post(
@@ -144,7 +195,8 @@ def main():
     seen_links = load_seen()
     print(
         f"Бот запущен. Проверка каждые {CHECK_INTERVAL // 60} мин. "
-        f"Лимит: {MAX_POSTS_PER_RUN} пост/час. TEST_MODE={TEST_MODE}",
+        f"Лимит: {MAX_POSTS_PER_RUN} пост/час. TEST_MODE={TEST_MODE}. "
+        f"Gemini={bool(GEMINI_API_KEY)}",
         flush=True,
     )
 
@@ -189,6 +241,7 @@ def main():
                             "score": score,
                             "source_name": source["name"],
                             "title": title,
+                            "desc": desc,
                             "link": link,
                             "pub_date": pub_date,
                         })
@@ -209,9 +262,13 @@ def main():
 
         sent_count = 0
         for article in candidates[:MAX_POSTS_PER_RUN]:
+            summary = summarize_with_gemini(article["title"], article["desc"])
+            summary_block = f"\n\n💡 {summary}" if summary else ""
+
             message = (
                 f"<b>{article['source_name']}</b>\n\n"
-                f"<b>{article['title']}</b>\n\n"
+                f"<b>{html.escape(article['title'])}</b>"
+                f"{summary_block}\n\n"
                 f"🕒 <i>{article['pub_date']}</i>\n"
                 f'🔗 <a href="{article["link"]}">Artikel lesen</a>'
             )
