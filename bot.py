@@ -24,33 +24,33 @@ TIMEZONE = ZoneInfo("Europe/Berlin")
 # После проверки поменяй на False, чтобы работал фильтр по ключевым словам.
 TEST_MODE = True
 
-# Источники по теме похудения и здоровья
+# Немецкие источники по теме похудения и здоровья
 SOURCES = [
     {
-        "name": "💪 Лайфхакер | Здоровье",
-        "url": "https://lifehacker.ru/topics/health/feed/",
+        "name": "💊 Apotheken Umschau",
+        "url": "https://www.apotheken-umschau.de/rss/",
         "keywords": [
-            "похуд", "вес", "диет", "калори", "питани", "жир", "метаболизм",
-            "трениров", "спорт", "белок", "сахар", "здоров", "сон", "витамин",
-            "фитнес", "кардио", "дефицит"
+            "abnehmen", "diät", "kalorien", "ernährung", "gewicht",
+            "übergewicht", "fett", "stoffwechsel", "zucker", "bewegung",
+            "fitness", "gesund", "protein", "muskel", "fasten"
         ],
     },
     {
-        "name": "🔬 N+1 | Медицина и здоровье",
-        "url": "https://nplus1.ru/rss",
+        "name": "🥗 NDR Ratgeber Gesundheit",
+        "url": "https://www.ndr.de/ratgeber/gesundheit/index-rss.xml",
         "keywords": [
-            "похуд", "ожирен", "вес", "диет", "калори", "метаболизм",
-            "питани", "инсулин", "диабет", "холестерин", "микробиом", "здоров",
-            "сон", "физическ"
+            "abnehmen", "diät", "kalorien", "ernährung", "gewicht",
+            "übergewicht", "fett", "stoffwechsel", "zucker", "bewegung",
+            "fitness", "gesund", "protein", "fasten", "darm"
         ],
     },
     {
-        "name": "🩺 Harvard Health Blog",
-        "url": "https://www.health.harvard.edu/blog/feed",
+        "name": "🩺 Gesundheitsinformation.de",
+        "url": "https://www.gesundheitsinformation.de/rss-feed.xml",
         "keywords": [
-            "weight", "loss", "diet", "calorie", "nutrition", "fat",
-            "metabolism", "exercise", "fitness", "protein", "sugar",
-            "health", "sleep", "obesity", "gut"
+            "abnehmen", "diät", "kalorien", "ernährung", "gewicht",
+            "übergewicht", "adipositas", "stoffwechsel", "bewegung",
+            "fitness", "diabetes", "herz", "gesund"
         ],
     },
 ]
@@ -69,6 +69,7 @@ class Ping(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def log_message(self, format, *args):
+        # Не засоряем логи частыми пингами от Render
         return
 
 
@@ -83,6 +84,7 @@ def load_seen():
 
 
 def save_seen(seen_set):
+    # Храним последние 500 ссылок, чтобы файл не разрастался
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(list(seen_set)[-500:], f, ensure_ascii=False)
 
@@ -119,7 +121,7 @@ print(f"HTTP-сервер запущен на порту {port}", flush=True)
 seen_links = load_seen()
 
 print(
-    f"Бот запущен (Похудение и здоровье). Проверка каждые {CHECK_INTERVAL // 60} мин. TEST_MODE={TEST_MODE}",
+    f"Бот запущен (GesundAbnehmen). Проверка каждые {CHECK_INTERVAL // 60} мин. TEST_MODE={TEST_MODE}",
     flush=True,
 )
 
@@ -139,15 +141,15 @@ while True:
 
             if TEST_MODE and items:
                 item = items[0]
-                title = item.find("title").text if item.find("title") is not None else "Без заголовка"
+                title = item.find("title").text if item.find("title") is not None else "Ohne Titel"
                 link = item.find("link").text if item.find("link") is not None else source["url"]
                 pub_date = item.find("pubDate").text if item.find("pubDate") is not None else ""
 
                 message = (
-                    f"🧪 <b>ТЕСТ | {source['name']}</b>\n\n"
+                    f"🧪 <b>TEST | {source['name']}</b>\n\n"
                     f"<b>{title}</b>\n\n"
                     f"🕒 <i>{pub_date}</i>\n"
-                    f'🔗 <a href="{link}">Читать статью</a>'
+                    f'🔗 <a href="{link}">Artikel lesen</a>'
                 )
                 send_telegram(message)
                 new_found += 1
@@ -179,7 +181,7 @@ while True:
                         f"<b>{source['name']}</b>\n\n"
                         f"<b>{title}</b>\n\n"
                         f"🕒 <i>{pub_date}</i>\n"
-                        f'🔗 <a href="{link}">Читать статью</a>'
+                        f'🔗 <a href="{link}">Artikel lesen</a>'
                     )
                     send_telegram(message)
                     time.sleep(2)
@@ -187,8 +189,8 @@ while True:
                     seen_links.add(link)
 
         except Exception as error:
+            # Ошибки пишем ТОЛЬКО в логи Render, в канал ничего не отправляем
             print(f"Ошибка в {source['name']}:", type(error).__name__, error, flush=True)
-            send_telegram(f"⚠️ Ошибка при проверке {source['name']}: {type(error).__name__}")
 
         time.sleep(5)
 
