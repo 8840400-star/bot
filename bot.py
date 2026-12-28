@@ -1,12 +1,16 @@
 import os
 import threading
 import time
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import requests
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
+
+# Ссылка на RSS-ленту (можно заменить на любую другую)
+RSS_URL = "https://www.tagesschau.de/xml/rss2/"
 
 
 class Ping(BaseHTTPRequestHandler):
@@ -23,43 +27,31 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 
 while True:
     try:
-        w = requests.get(
-            "https://api.met.no/weatherapi/locationforecast/2.0/compact"
-            "?lat=50.684&lon=10.919",
-            headers={"User-Agent": "weather-bot github.com/8840400-star/bot"},
-            timeout=20,
-        )
-        print("Погода:", w.status_code, flush=True)
-        w.raise_for_status()
+        r_rss = requests.get(RSS_URL, timeout=20)
+        print("RSS:", r_rss.status_code, flush=True)
+        r_rss.raise_for_status()
 
-        hours = w.json()["properties"]["timeseries"]
-        now = hours[0]["data"]["instant"]["details"]
-        temps = [
-            h["data"]["instant"]["details"]["air_temperature"]
-            for h in hours[:12]
-        ]
-        rain = (
-            hours[0]["data"]
-            .get("next_1_hours", {})
-            .get("details", {})
-            .get("precipitation_amount", 0)
-        )
+        root = ET.fromstring(r_rss.content)
+        item = root.find("./channel/item")
+
+        title = item.find("title").text
+        link = item.find("link").text
+        pub_date = item.find("pubDate").text
 
         text = (
-            "<b>Ильменау</b> 🏙️\n\n"
-            f"<b>Сейчас:</b> {now['air_temperature']}°C\n"
-            f"<b>Ветер:</b> {now['wind_speed']} м/с 💨\n"
-            f"<b>Влажность:</b> {now['relative_humidity']}% 💧\n"
-            f"<b>Осадки за час:</b> {rain} мм 🌧️\n\n"
-            "<i>Ближайшие 12 часов:</i>\n"
-            f"от <b>{min(temps)}°C</b> до <b>{max(temps)}°C</b> 🌡️"
+            "📰 <b>Свежая новость</b>\n\n"
+            f"<b>{title}</b>\n\n"
+            f"🕒 <i>{pub_date}</i>\n"
+            f'🔗 <a href="{link}">Читать полностью</a>'
         )
+
         r = requests.post(
             f"https://api.telegram.org/bot{TOKEN}/sendMessage",
             json={
                 "chat_id": CHAT_ID,
                 "text": text,
                 "parse_mode": "HTML",
+                "disable_web_page_preview": False,
             },
             timeout=20,
         )
