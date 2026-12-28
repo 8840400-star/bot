@@ -30,27 +30,42 @@ while True:
             timeout=20,
         )
         print("Погода:", w.status_code, flush=True)
+        w.raise_for_status()
+
         hours = w.json()["properties"]["timeseries"]
         now = hours[0]["data"]["instant"]["details"]
         temps = [
             h["data"]["instant"]["details"]["air_temperature"]
             for h in hours[:12]
         ]
-        rain = hours[0]["data"]["next_1_hours"]["details"]
+        rain = (
+            hours[0]["data"]
+            .get("next_1_hours", {})
+            .get("details", {})
+            .get("precipitation_amount", 0)
+        )
+
         text = (
-            "Ильменау\n"
-            f"Сейчас {now['air_temperature']}°C\n"
-            f"Ветер {now['wind_speed']} м/с\n"
-            f"Влажность {now['relative_humidity']}%\n"
-            f"Осадки за час: {rain['precipitation_amount']} мм\n"
-            f"Ближайшие 12 часов: от {min(temps)} до {max(temps)}°C"
+            "<b>Ильменау</b> 🏙️\n\n"
+            f"<b>Сейчас:</b> {now['air_temperature']}°C\n"
+            f"<b>Ветер:</b> {now['wind_speed']} м/с 💨\n"
+            f"<b>Влажность:</b> {now['relative_humidity']}% 💧\n"
+            f"<b>Осадки за час:</b> {rain} мм 🌧️\n\n"
+            "<i>Ближайшие 12 часов:</i>\n"
+            f"от <b>{min(temps)}°C</b> до <b>{max(temps)}°C</b> 🌡️"
         )
         r = requests.post(
             f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-            json={"chat_id": CHAT_ID, "text": text},
+            json={
+                "chat_id": CHAT_ID,
+                "text": text,
+                "parse_mode": "HTML",
+            },
             timeout=20,
         )
         print("Telegram ответил:", r.status_code, flush=True)
     except Exception as error:
-        print("Ошибка:", type(error).__name__, flush=True)
+        print("Ошибка:", type(error).__name__, error, flush=True)
+
     time.sleep(120)
+    
