@@ -15,10 +15,15 @@ CHAT_ID = os.environ["CHAT_ID"]
 # Файл для хранения уже отправленных ссылок (чтобы не было дубликатов)
 SEEN_FILE = "seen_links.json"
 
-# Настройки расписания (18:30 по времени Германии)
+# Настройки расписания (18:40 по времени Германии)
 TARGET_HOUR = 18
-TARGET_MINUTE = 30
+TARGET_MINUTE = 40
 TIMEZONE = ZoneInfo("Europe/Berlin")
+
+# ВРЕМЕННЫЙ ТЕСТ: True = прислать по 1 самой свежей новости с каждого сайта БЕЗ фильтра слов,
+# чтобы убедиться, что бот реально заходит на сайты и видит контент.
+# После проверки поменяй на False, чтобы работал фильтр по ключевым словам.
+TEST_MODE = True
 
 # Настройка источников: название, ссылка на RSS, ключевые слова (в нижнем регистре)
 SOURCES = [
@@ -105,14 +110,14 @@ seen_links = load_seen()
 last_run_date = None
 
 print(
-    f"Бот запущен. Ежедневная проверка в {TARGET_HOUR:02d}:{TARGET_MINUTE:02d} (Europe/Berlin)",
+    f"Бот запущен. Ежедневная проверка в {TARGET_HOUR:02d}:{TARGET_MINUTE:02d} (Europe/Berlin). TEST_MODE={TEST_MODE}",
     flush=True,
 )
 
 while True:
     now = datetime.now(TIMEZONE)
 
-    # Проверяем, наступило ли 18:30 и не запускался ли бот уже сегодня
+    # Проверяем, наступило ли 18:40 и не запускался ли бот уже сегодня
     if now.hour == TARGET_HOUR and now.minute == TARGET_MINUTE and last_run_date != now.date():
         last_run_date = now.date()
         new_found = 0
@@ -126,6 +131,24 @@ while True:
 
                 root = ET.fromstring(r.content)
                 items = root.findall("./channel/item")
+
+                if TEST_MODE and items:
+                    # В тестовом режиме берём самую первую (свежую) новость без фильтра слов
+                    item = items[0]
+                    title = item.find("title").text if item.find("title") is not None else "Без заголовка"
+                    link = item.find("link").text if item.find("link") is not None else source["url"]
+                    pub_date = item.find("pubDate").text if item.find("pubDate") is not None else ""
+
+                    message = (
+                        f"🧪 <b>ТЕСТ | {source['name']}</b>\n\n"
+                        f"<b>{title}</b>\n\n"
+                        f"🕒 <i>{pub_date}</i>\n"
+                        f'🔗 <a href="{link}">Читать на официальном сайте</a>'
+                    )
+                    send_telegram(message)
+                    new_found += 1
+                    time.sleep(2)
+                    continue
 
                 for item in items[:25]:  # Проверяем последние 25 записей в ленте
                     title_el = item.find("title")
@@ -162,12 +185,13 @@ while True:
 
             except Exception as error:
                 print(f"Ошибка в {source['name']}:", type(error).__name__, error, flush=True)
+                send_telegram(f"⚠️ Ошибка при проверке {source['name']}: {type(error).__name__}")
 
             time.sleep(5)  # Вежливая пауза между разными сайтами
 
         save_seen(seen_links)
         print(f"Проверка завершена. Найдено новых: {new_found}.", flush=True)
 
-    # Проверяем время каждые 20 секунд, чтобы не пропустить 18:30
+    # Проверяем время каждые 20 секунд, чтобы не пропустить 18:40
     time.sleep(20)
     
