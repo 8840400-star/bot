@@ -23,26 +23,27 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 
 while True:
     try:
-        data = requests.get(
-            "https://api.open-meteo.com/v1/forecast"
-            "?latitude=50.684&longitude=10.919"
-            "&current=temperature_2m,apparent_temperature,wind_speed_10m"
-            "&daily=temperature_2m_min,temperature_2m_max,"
-            "precipitation_probability_max"
-            "&timezone=Europe/Berlin&forecast_days=1",
+        w = requests.get(
+            "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+            "?lat=50.684&lon=10.919",
+            headers={"User-Agent": "weather-bot github.com/8840400-star/bot"},
             timeout=20,
-        ).json()
-        print(data.get("reason"), flush=True)
-        now = data["current"]
-        day = data["daily"]
+        )
+        print("Погода:", w.status_code, flush=True)
+        hours = w.json()["properties"]["timeseries"]
+        now = hours[0]["data"]["instant"]["details"]
+        temps = [
+            h["data"]["instant"]["details"]["air_temperature"]
+            for h in hours[:12]
+        ]
+        rain = hours[0]["data"]["next_1_hours"]["details"]
         text = (
-            f"Ильменау, {now['time'][-5:]}\n"
-            f"Сейчас {now['temperature_2m']}°C, "
-            f"ощущается {now['apparent_temperature']}°C\n"
-            f"Ветер {now['wind_speed_10m']} км/ч\n"
-            f"Сегодня от {day['temperature_2m_min'][0]} "
-            f"до {day['temperature_2m_max'][0]}°C\n"
-            f"Осадки: {day['precipitation_probability_max'][0]}%"
+            "Ильменау\n"
+            f"Сейчас {now['air_temperature']}°C\n"
+            f"Ветер {now['wind_speed']} м/с\n"
+            f"Влажность {now['relative_humidity']}%\n"
+            f"Осадки за час: {rain['precipitation_amount']} мм\n"
+            f"Ближайшие 12 часов: от {min(temps)} до {max(temps)}°C"
         )
         r = requests.post(
             f"https://api.telegram.org/bot{TOKEN}/sendMessage",
@@ -53,4 +54,3 @@ while True:
     except Exception as error:
         print("Ошибка:", type(error).__name__, flush=True)
     time.sleep(120)
-
