@@ -23,11 +23,11 @@ logging.basicConfig(
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
 # --- ОСНОВНЫЕ НАСТРОЙКИ ---
 SEEN_FILE = "seen_links.json"
-CHECK_INTERVAL = 8600  # 1 час (в секундах)
+CHECK_INTERVAL = 3600  # 1 час (в секундах)
 TIMEZONE = ZoneInfo("Europe/Berlin")
 MAX_POSTS_PER_RUN = 1
 TEST_MODE = False  # False = публикация только новых
@@ -82,7 +82,9 @@ class PingHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"OK")
 
-    do_HEAD = do_GET
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
 
     def log_message(self, format, *args):
         return
@@ -101,8 +103,8 @@ def load_seen():
         try:
             with open(SEEN_FILE, "r", encoding="utf-8") as f:
                 return set(json.load(f))
-        except Exception:
-            return set()
+        except Exception as e:
+            logging.error(f"Ошибка чтения {SEEN_FILE}: {e}")
     return set()
 
 
@@ -131,44 +133,55 @@ def matches_keywords(title, desc):
 # --- ЗАПРОС К GEMINI ---
 def summarize_with_gemini(title, desc):
     if not GEMINI_API_KEY:
-        logging.warning("GEMINI_API_KEY не задан — отправляю без перевода.")
+        logging.warning("GEMINI_API_KEY не задан.")
         return ""
 
-    clean_desc = clean_html(desc)
     prompt = (
         "Ты редактор Telegram-канала про здоровье и похудение.\n"
-        "На основе заголовка и описания статьи напиши краткую, законченную выжимку на русском языке (2–3 предложения).\n"
-        "Не используй markdown-разметку, не обрезай предложения на полуслове.\n"
-        "Начинай сразу с сути.\n\n"
+        "На основе заголовка и описания статьи напиши краткую выжимку "
+        "на русском языке (2–3 законченных предложения).\n"
+        "Не используй markdown-разметку. Начинай сразу с сути.\n"
+        "Не добавляй фактов, которых нет в описании.\n\n"
         f"Заголовок: {title}\n"
-        f"Описание: {clean_desc}"
+        f"Описание: {desc}"
     )
 
     url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent"
     )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 400,
+            "maxOutputTokens": 2000,
+            "thinkingConfig": {"thinkingLevel": "low"},
         },
     }
 
     for attempt in range(1, 3):
         try:
             logging.info(f"Запрос к Gemini ({GEMINI_MODEL}), попытка {attempt}...")
-            resp = requests.post(url, json=payload, timeout=30)
+            resp = requests.post(
+                url,
+                json=payload,
+                headers={"x-goog-api-key": GEMINI_API_KEY},
+                timeout=30,
+            )
             if resp.status_code == 200:
-                data = resp.json()
-                candidates = data.get("candidates", [])
-                if candidates:
-                    text = candidates[0]["content"]["parts"][0]["text"].strip()
-                    if text:
-                        return text
+                candidate = (resp.json().get("candidates") or [{}])[0]
+                reason = candidate.get("finishReason")
+                parts = candidate.get("content", {}).get("parts", [])
+                text = "".join(
+                    p.get("text", "") for p in parts if not p.get("thought")
+                ).strip()
+                # Берём только полностью законченный ответ
+                if reason == "STOP" and text:
+                    return text
+                logging.warning(f"Gemini дал неполный ответ: {reason}")
             else:
-                logging.warning(f"Gemini вернул статус {resp.status_code}: {resp.text[:200]}")
+                logging.warning(
+                    f"Gemini вернул статус {resp.status_code}: {resp.text[:200]}"
+                )
         except Exception as e:
             logging.warning(f"Ошибка запроса к Gemini: {e}")
 
@@ -197,31 +210,20 @@ def send_telegram_message(text):
             logging.info("Пост успешно отправлен в Telegram.")
             return True
         logging.error(f"Ошибка Telegram ({resp.status_code}): {resp.text}")
-        return False
     except Exception as e:
-        logging.error(f"Сбой при отправке в Telegram: {e}")
-        return False
+        # Прячем токен, чтобы он не попал в логи
+        safe_error = str(e).replace(TELEGRAM_TOKEN, "***")
+        logging.error(f"Сбой при отправке в Telegram: {safe_error}")
+    return False
 
 
 def format_post(source_name, title, pub_date, link, summary_ru):
-    safe_source = html.escape(source_name)
-    safe_title = html.escape(title)
-    safe_date = html.escape(pub_date)
-    safe_summary = html.escape(summary_ru)
-
-    if safe_summary:
-        return (
-            f"<b>{safe_source}</b>\n\n"
-            f"{safe_summary}\n\n"
-            f"<i>{safe_title}</i>\n"
-            f"{safe_date}\n"
-            f'<a href="{link}">Читать статью</a>'
-        )
     return (
-        f"<b>{safe_source}</b>\n\n"
-        f"<i>{safe_title}</i>\n"
-        f"{safe_date}\n"
-        f'<a href="{link}">Читать статью</a>'
+        f"<b>{html.escape(source_name)}</b>\n\n"
+        f"{html.escape(summary_ru)}\n\n"
+        f"<i>{html.escape(title)}</i>\n"
+        f"{html.escape(pub_date)}\n"
+        f'<a href="{html.escape(link)}">Читать статью</a>'
     )
 
 
@@ -237,31 +239,24 @@ def fetch_and_process():
             break
 
         name = source["name"]
-        url = source["url"]
         logging.info(f"Проверяю {name}...")
 
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=20)
+            resp = requests.get(source["url"], headers=HEADERS, timeout=20)
             resp.raise_for_status()
             root = ET.fromstring(resp.content)
         except Exception as e:
             logging.error(f"Ошибка в {name}: {e}")
             continue
 
-        items = root.findall(".//item")
-        for item in items:
+        for item in root.findall(".//item"):
             if posts_sent >= MAX_POSTS_PER_RUN:
                 break
 
-            title_el = item.find("title")
-            link_el = item.find("link")
-            desc_el = item.find("description")
-            date_el = item.find("pubDate")
-
-            title = title_el.text.strip() if title_el is not None and title_el.text else ""
-            link = link_el.text.strip() if link_el is not None and link_el.text else ""
-            desc = desc_el.text.strip() if desc_el is not None and desc_el.text else ""
-            pub_date = date_el.text.strip() if date_el is not None and date_el.text else ""
+            title = clean_html(item.findtext("title"))
+            link = (item.findtext("link") or "").strip()
+            desc = clean_html(item.findtext("description"))
+            pub_date = (item.findtext("pubDate") or "").strip()
 
             if not link or (not TEST_MODE and link in seen):
                 continue
@@ -271,6 +266,10 @@ def fetch_and_process():
 
             logging.info(f"Найдена подходящая новость: {title}")
             summary_ru = summarize_with_gemini(title, desc)
+            if not summary_ru:
+                logging.warning("Нет перевода, попробую в следующий раз.")
+                break
+
             message = format_post(name, title, pub_date, link, summary_ru)
 
             if send_telegram_message(message):
@@ -279,6 +278,7 @@ def fetch_and_process():
                 posts_sent += 1
             else:
                 logging.error("Не удалось отправить сообщение в Telegram.")
+                break
 
     logging.info(f"Проверка завершена. Опубликовано постов: {posts_sent}")
 
