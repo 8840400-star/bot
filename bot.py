@@ -23,6 +23,7 @@ logging.basicConfig(
 # --- ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ (точно как в Render) ---
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
+ARCHIVE_CHAT_ID = os.getenv("ARCHIVE_CHAT_ID", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
@@ -100,9 +101,51 @@ def run_ping_server():
     server.serve_forever()
 
 
-# --- ПАМЯТЬ ОПУБЛИКОВАННОГО ---
+# --- ПАМЯТЬ ОПУБЛИКОВАННОГО (локально + бэкап в закреп закрытого канала) ---
+archive_msg_id = None
+
+
 def load_seen():
     """Список [ссылка, заголовок] в порядке публикации."""
+    global archive_msg_id
+
+    if TELEGRAM_TOKEN and ARCHIVE_CHAT_ID:
+        try:
+            chat_resp = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getChat",
+                json={"chat_id": ARCHIVE_CHAT_ID},
+                timeout=20,
+            )
+            if chat_resp.status_code == 200:
+                pinned = chat_resp.json().get("result", {}).get("pinned_message") or {}
+                doc = pinned.get("document")
+                if doc and doc.get("file_id"):
+                    archive_msg_id = pinned.get("message_id")
+                    file_resp = requests.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile",
+                        json={"file_id": doc["file_id"]},
+                        timeout=20,
+                    )
+                    if file_resp.status_code == 200:
+                        file_path = file_resp.json()["result"]["file_path"]
+                        dl = requests.get(
+                            f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}",
+                            timeout=20,
+                        )
+                        if dl.status_code == 200:
+                            data = [x for x in dl.json() if isinstance(x, list)]
+                            logging.info(
+                                f"Загружено из архива Telegram: {len(data)} записей."
+                            )
+                            return data
+            else:
+                logging.warning(
+                    f"Не удалось прочитать архивный канал ({chat_resp.status_code}): {chat_resp.text}"
+                )
+        except Exception as e:
+            safe_error = str(e).replace(TELEGRAM_TOKEN, "***")
+            logging.error(f"Ошибка чтения архива из Telegram: {safe_error}")
+
     if os.path.exists(SEEN_FILE):
         try:
             with open(SEEN_FILE, "r", encoding="utf-8") as f:
@@ -113,14 +156,67 @@ def load_seen():
 
 
 def save_seen(seen):
+    global archive_msg_id
+    trimmed = seen[-1000:]
+    raw_json = json.dumps(trimmed, ensure_ascii=False, indent=2)
+
     try:
         with open(SEEN_FILE, "w", encoding="utf-8") as f:
-            json.dump(seen[-1000:], f, ensure_ascii=False, indent=2)
+            f.write(raw_json)
     except Exception as e:
         logging.error(f"Ошибка сохранения {SEEN_FILE}: {e}")
 
-
-# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+    if TELEGRAM_TOKEN and ARCHIVE_CHAT_ID:
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendDocument",
+                data={
+                    "chat_id": ARCHIVE_CHAT_ID,
+                    "caption": f"Архив ссылок ({len(trimmed)} шт.)",
+                },
+                files={
+                    "document": (
+                        SEEN_FILE,
+                        raw_json.encode("utf-8"),
+                        "application/json",
+                    )
+                },
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                new_msg_id = resp.json()["result"]["message_id"]
+                pin_resp = requests.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/pinChatMessage",
+                    json={
+                        "chat_id": ARCHIVE_CHAT_ID,
+                        "message_id": new_msg_id,
+                        "disable_notification": True,
+                    },
+                    timeout=20,
+                )
+                if pin_resp.status_code != 200:
+                    logging.warning(
+                        f"Не удалось закрепить архив ({pin_resp.status_code}): {pin_resp.text}"
+                    )
+                if archive_msg_id and archive_msg_id != new_msg_id:
+                    requests.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/deleteMessage",
+                        json={
+                            "chat_id": ARCHIVE_CHAT_ID,
+                            "message_id": archive_msg_id,
+                        },
+                        timeout=20,
+                    )
+                archive_msg_id = new_msg_id
+                logging.info("Архив ссылок сохранён в закрытый канал.")
+            else:
+                logging.error(
+                    f"Ошибка отправки архива ({resp.status_code}): {resp.text}"
+                )
+        except Exception as e:
+            safe_error = str(e).replace(TELEGRAM_TOKEN, "***")
+            logging.error(f"Ошибка сохранения архива в Telegram: {safe_error}")
+            # --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
 def clean_html(text):
     if not text:
         return ""
@@ -245,8 +341,9 @@ def collect_candidates(seen):
         new = [c for c in read_feed(name, url, is_video) if c["link"] not in links]
         candidates.extend(new[:PER_SOURCE])
     return candidates
-    
-    # --- GEMINI ВЫБИРАЕТ ОДИН МАТЕРИАЛ И ПИШЕТ ПОСТ ---
+
+
+# --- GEMINI ВЫБИРАЕТ ОДИН МАТЕРИАЛ И ПИШЕТ ПОСТ ---
 def choose_and_write(candidates, recent_titles):
     if not GEMINI_API_KEY:
         logging.warning("GEMINI_API_KEY не задан.")
@@ -341,7 +438,6 @@ def telegram_request(method, payload):
             return True
         logging.error(f"Ошибка Telegram ({resp.status_code}): {resp.text}")
     except Exception as e:
-        # Прячем токен, чтобы он не попал в логи
         safe_error = str(e).replace(TELEGRAM_TOKEN, "***")
         logging.error(f"Сбой при отправке в Telegram: {safe_error}")
     return False
@@ -415,6 +511,10 @@ def fetch_and_process():
 def main():
     if not TELEGRAM_TOKEN or not CHAT_ID:
         logging.error("Проверь переменные TELEGRAM_TOKEN и CHAT_ID в Render!")
+    if not ARCHIVE_CHAT_ID:
+        logging.warning(
+            "ARCHIVE_CHAT_ID не задан — архив будет храниться только локально."
+        )
 
     threading.Thread(target=run_ping_server, daemon=True).start()
 
