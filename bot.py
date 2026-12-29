@@ -17,7 +17,7 @@ CHAT_ID = os.environ["CHAT_ID"]
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 # Модель Gemini для суммаризации
-GEMINI_MODEL = "gemini-2.0-flash"
+GEMINI_MODEL = "gemini-1.5-flash"
 
 # Файл для хранения уже отправленных ссылок (защита от дублей)
 SEEN_FILE = "seen_links.json"
