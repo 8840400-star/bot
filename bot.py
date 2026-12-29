@@ -6,33 +6,33 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from zoneinfo import ZoneInfo
 
 import requests
 
 # Переменные окружения из Render
-TOKEN = os.environ["TELEGRAM_TOKEN"]
-CHAT_ID = os.environ["CHAT_ID"]
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+TOKEN = os.environ.get("TELEGRAM_TOKEN")
+CHAT_ID = os.environ.get("CHAT_ID")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
 # Модель Gemini для суммаризации
 GEMINI_MODEL = "gemini-3.8-flash"
 
-# Файл для хранения уже отправленных ссылок (защита от дублей)
+# Файл для хранения уже отправленных ссылок
 SEEN_FILE = "seen_links.json"
 
 # Интервал проверки в секундах (3600 = 1 час)
 CHECK_INTERVAL = 3600
 TIMEZONE = ZoneInfo("Europe/Berlin")
 
-# Лимит публикаций за одну проверку (1 статья в час)
+# Лимит публикаций за одну проверку
 MAX_POSTS_PER_RUN = 1
 
-# Рабочий режим (False = публикация только по фильтру ключевых слов)
+# Рабочий режим (False = публикация только по ключевым словам)
 TEST_MODE = False
 
-# СТРОГИЙ список ключевых слов только про похудение и снижение веса
+# Список ключевых слов про похудение
 WEIGHT_LOSS_KEYWORDS = [
     "abnehmen",
     "gewichtsverlust",
@@ -59,24 +59,23 @@ SOURCES = [
         "url": "https://www.ndr.de/ratgeber/gesundheit/index-rss.xml",
     },
     {
-        "name": "🩺 FOCUS Gesundheit",
+        "name": "🔥 FOCUS Gesundheit",
         "url": "https://rss.focus.de/gesundheit/",
     },
-    {
-        "name": "🌿 BR Gesundheit",
-        "url": "https://www.br.de/nachrichten/feed/rss/gesundheit/",
-    },
+    # BR Gesundheit закомментирован, так как ссылка возвращает 404
+    # {
+    #     "name": "🌿 BR Gesundheit",
+    #     "url": "https://www.br.de/nachrichten/feed/rss",
+    # },
 ]
 
-# Заголовки обычного браузера, чтобы сайты не блокировали запросы (ошибка 403)
+# Заголовки обычного браузера
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/128.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+        "Chrome/120.0.0.0 Safari/537.36"
+    )
 }
 
 
@@ -92,6 +91,13 @@ class PingHandler(BaseHTTPRequestHandler):
         return
 
 
+def run_ping_server():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), PingHandler)
+    print(f"Пинг-сервер запущен на порту {port}")
+    server.serve_forever()
+
+
 def load_seen():
     if os.path.exists(SEEN_FILE):
         try:
@@ -105,30 +111,40 @@ def load_seen():
 def save_seen(seen_set):
     try:
         with open(SEEN_FILE, "w", encoding="utf-8") as f:
-            json.dump(list(seen_set)[-500:], f, ensure_ascii=False)
+            json.dump(list(seen_set)[-500:], f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print(f"Ошибка сохранения {SEEN_FILE}: {e}", flush=True)
+        print(f"Ошибка сохранения {SEEN_FILE}: {e}")
 
 
 def clean_html(text):
     """Убирает HTML-теги из RSS-описания."""
-    text = re.sub(r"<[^>]+>", " ", text or "")
+    if not text:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", text)
     text = html.unescape(text)
     return re.sub(r"\s+", " ", text).strip()
 
 
+def matches_keywords(title, desc):
+    if TEST_MODE:
+        return True
+    combined = f"{title} {desc}".lower()
+    return any(kw in combined for kw in WEIGHT_LOSS_KEYWORDS)
+
+
 def summarize_with_gemini(title, desc):
-    """Делает короткую выжимку статьи на русском языке через Gemini API с повторами."""
+    """Делает полную и связную выжимку статьи на русском языке без обрезки слов."""
     if not GEMINI_API_KEY:
-        print("GEMINI_API_KEY не задан, отправляю без суммаризации.", flush=True)
+        print("GEMINI_API_KEY не задан, отправляем без перевода")
         return ""
 
     clean_desc = clean_html(desc)
     prompt = (
-        "Ты редактор Telegram-канала про похудение и здоровье. "
-        "На основе заголовка и описания немецкой статьи сделай краткую, "
-        "понятную выжимку на русском языке (2–3 коротких предложения, без воды, "
-        "без markdown-разметки и звёздочек).\n\n"
+        "Ты редактор Telegram-канала про похудение и здоровье в Германии. "
+        "На основе заголовка и описания немецкой статьи напиши понятную, "
+        "законченную выжимку на русском языке (2-3 полных предложения, без обрыва слов и фраз). "
+        "Не используй markdown-разметку, звездочки или лишние заголовки. "
+        "Начинай сразу с сути.\n\n"
         f"Заголовок: {title}\n"
         f"Описание: {clean_desc}"
     )
@@ -139,162 +155,128 @@ def summarize_with_gemini(title, desc):
     )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 250},
+        "generationConfig": {
+            "temperature": 0.4,
+            "maxOutputTokens": 400,
+        },
     }
 
-    for attempt in range(1, 4):  # 3 попытки
-        try:
-            print(f"Запрос к Gemini (попытка {attempt}/3)...", flush=True)
-            resp = requests.post(url, json=payload, timeout=60)
-            if resp.ok:
-                data = resp.json()
-                summary = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                return html.escape(summary)
-            else:
-                print(
-                    f"Ошибка Gemini API ({resp.status_code}) на попытке {attempt}: {resp.text}",
-                    flush=True,
-                )
-        except Exception as e:
-            print(f"Сбой запроса к Gemini на попытке {attempt}: {e}", flush=True)
-
-        if attempt < 3:
-            time.sleep(5)  # Пауза перед следующей попыткой
-
-    return ""
-
-
-def send_telegram(text):
     try:
-        resp = requests.post(
-            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-            json={
-                "chat_id": CHAT_ID,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": False,
-            },
-            timeout=20,
-        )
-        if not resp.ok:
-            print(f"Ошибка Telegram API ({resp.status_code}): {resp.text}", flush=True)
+        resp = requests.post(url, json=payload, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return text
     except Exception as e:
-        print(f"Не удалось отправить сообщение в Telegram: {e}", flush=True)
+        print(f"Ошибка Gemini: {e}")
+        return ""
 
 
-def calculate_relevance(title, desc, keywords):
-    """Считает релевантность статьи: совпадения в заголовке дают больше баллов."""
-    title_lower = title.lower()
-    desc_lower = desc.lower()
-    score = 0
-    for kw in keywords:
-        if kw in title_lower:
-            score += 3  # Заголовок важнее
-        elif kw in desc_lower:
-            score += 1
-    return score
+def send_telegram_message(text):
+    if not TOKEN or not CHAT_ID:
+        print("TELEGRAM_TOKEN или CHAT_ID не заданы")
+        return False
+
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    payload = {
+        "chat_id": CHAT_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": False,
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=20)
+        if not resp.ok:
+            print(f"Ошибка Telegram API: {resp.text}")
+            return False
+        return True
+    except Exception as e:
+        print(f"Ошибка отправки в Telegram: {e}")
+        return False
+
+
+def format_post(source_name, title, pub_date, link, summary_ru):
+    """Формирует сообщение: сначала русский перевод, ниже — немецкий оригинал и ссылка."""
+    safe_source = html.escape(source_name)
+    safe_title = html.escape(title)
+    safe_date = html.escape(pub_date)
+    safe_summary = html.escape(summary_ru) if summary_ru else "Не удалось получить перевод."
+
+    return (
+        f"<b>{safe_source}</b>\n\n"
+        f"💡 {safe_summary}\n\n"
+        f"<i>{safe_title}</i>\n"
+        f"🕒 {safe_date}\n"
+        f"🔗 <a href='{link}'>Читать статью</a>"
+    )
+
+
+def fetch_and_process():
+    seen = load_seen()
+    posts_sent = 0
+    now_str = datetime.now(TIMEZONE).strftime("%d.%m.%Y %H:%M")
+    print(f"\n=== Проверка новостей [{now_str}] ===")
+
+    for source in SOURCES:
+        if posts_sent >= MAX_POSTS_PER_RUN:
+            break
+
+        name = source["name"]
+        url = source["url"]
+        print(f"Проверяю {name}...")
+
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=20)
+            resp.raise_for_status()
+            root = ET.fromstring(resp.content)
+        except Exception as e:
+            print(f"Ошибка в {name}: {e}")
+            continue
+
+        items = root.findall(".//item")
+        for item in items:
+            if posts_sent >= MAX_POSTS_PER_RUN:
+                break
+
+            title_el = item.find("title")
+            link_el = item.find("link")
+            desc_el = item.find("description")
+            date_el = item.find("pubDate")
+
+            title = title_el.text.strip() if title_el is not None and title_el.text else ""
+            link = link_el.text.strip() if link_el is not None and link_el.text else ""
+            desc = desc_el.text.strip() if desc_el is not None and desc_el.text else ""
+            pub_date = date_el.text.strip() if date_el is not None and date_el.text else now_str
+
+            if not link or link in seen:
+                continue
+
+            if not matches_keywords(title, desc):
+                continue
+
+            print(f"Найдена подходящая статья: {title}")
+            summary_ru = summarize_with_gemini(title, desc)
+            message = format_post(name, title, pub_date, link, summary_ru)
+
+            if send_telegram_message(message):
+                print("Сообщение успешно отправлено в Telegram.")
+                seen.add(link)
+                save_seen(seen)
+                posts_sent += 1
+            else:
+                print("Не удалось отправить сообщение.")
 
 
 def main():
-    port = int(os.environ.get("PORT", 10000))
-    server = ThreadingHTTPServer(("0.0.0.0", port), PingHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"HTTP-сервер запущен на порту {port}", flush=True)
-
-    seen_links = load_seen()
-    print(
-        f"Бот запущен. Проверка каждые {CHECK_INTERVAL // 60} мин. "
-        f"Лимит: {MAX_POSTS_PER_RUN} пост/час. TEST_MODE={TEST_MODE}. "
-        f"Gemini={bool(GEMINI_API_KEY)}",
-        flush=True,
-    )
+    # Запускаем веб-сервер в отдельном потоке, чтобы Render не усыплял бота
+    server_thread = threading.Thread(target=run_ping_server, daemon=True)
+    server_thread.start()
 
     while True:
-        now = datetime.now(TIMEZONE)
-        candidates = []
-        print(f"[{now.strftime('%d.%m.%Y %H:%M')}] Начинаю проверку...", flush=True)
-
-        for source in SOURCES:
-            try:
-                print(f"Проверяю {source['name']}...", flush=True)
-                r = requests.get(source["url"], headers=HEADERS, timeout=20)
-                r.raise_for_status()
-
-                root = ET.fromstring(r.content)
-                items = root.findall("./channel/item")
-
-                if not items:
-                    print(f"Нет записей в {source['name']}", flush=True)
-                    continue
-
-                for item in items[:25]:
-                    title_el = item.find("title")
-                    link_el = item.find("link")
-                    desc_el = item.find("description")
-                    date_el = item.find("pubDate")
-
-                    if title_el is None or link_el is None:
-                        continue
-
-                    title = title_el.text or ""
-                    link = link_el.text or ""
-                    desc = desc_el.text or "" if desc_el is not None else ""
-                    pub_date = date_el.text or "" if date_el is not None else ""
-
-                    if not link or link in seen_links:
-                        continue
-
-                    score = calculate_relevance(title, desc, WEIGHT_LOSS_KEYWORDS)
-                    if score > 0:
-                        candidates.append({
-                            "score": score,
-                            "source_name": source["name"],
-                            "title": title,
-                            "desc": desc,
-                            "link": link,
-                            "pub_date": pub_date,
-                        })
-                    else:
-                        # Неподходящие статьи сразу помечаем как просмотренные
-                        seen_links.add(link)
-
-            except Exception as error:
-                print(
-                    f"Ошибка в {source['name']}: {type(error).__name__} {error}",
-                    flush=True,
-                )
-
-            time.sleep(2)
-
-        # Сортируем подходящие статьи: сначала с наибольшим количеством совпадений
-        candidates.sort(key=lambda x: x["score"], reverse=True)
-
-        sent_count = 0
-        for article in candidates[:MAX_POSTS_PER_RUN]:
-            summary = summarize_with_gemini(article["title"], article["desc"])
-            summary_block = f"\n\n💡 {summary}" if summary else ""
-
-            message = (
-                f"<b>{article['source_name']}</b>\n\n"
-                f"<b>{html.escape(article['title'])}</b>"
-                f"{summary_block}\n\n"
-                f"🕒 <i>{article['pub_date']}</i>\n"
-                f'🔗 <a href="{article["link"]}">Artikel lesen</a>'
-            )
-            send_telegram(message)
-            seen_links.add(article["link"])
-            sent_count += 1
-            print(
-                f"Отправлено (score={article['score']}): {article['title']}",
-                flush=True,
-            )
-
-        save_seen(seen_links)
-        print(
-            f"Проверка завершена. Подходящих в очереди: {len(candidates)}. "
-            f"Отправлено: {sent_count}. Следующая через 1 час.",
-            flush=True,
-        )
+        try:
+            fetch_and_process()
+        except Exception as e:
+            print(f"Непредвиденная ошибка в главном цикле: {e}")
         time.sleep(CHECK_INTERVAL)
 
 
