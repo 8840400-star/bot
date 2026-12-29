@@ -25,8 +25,8 @@ RSS_URLS = [u.strip() for u in os.getenv("RSS_URLS", DEFAULT_RSS).split(",") if 
 # Интервал публикаций: 2 часа (7200 секунд)
 POST_INTERVAL_SECONDS = 2 * 60 * 60
 
-# Модели для попытки перевода (по очереди)
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+# Актуальная модель Gemini для попытки перевода
+GEMINI_MODELS = ["gemini-3.8-flash"]
 
 # Память уже опубликованных ссылок (чтобы не дублировать)
 posted_links = set()
