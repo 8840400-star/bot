@@ -118,7 +118,7 @@ def clean_html(text):
 
 
 def summarize_with_gemini(title, desc):
-    """Делает короткую выжимку статьи на русском языке через Gemini API."""
+    """Делает короткую выжимку статьи на русском языке через Gemini API с повторами."""
     if not GEMINI_API_KEY:
         print("GEMINI_API_KEY не задан, отправляю без суммаризации.", flush=True)
         return ""
@@ -142,17 +142,26 @@ def summarize_with_gemini(title, desc):
         "generationConfig": {"temperature": 0.4, "maxOutputTokens": 250},
     }
 
-    try:
-        resp = requests.post(url, json=payload, timeout=30)
-        if not resp.ok:
-            print(f"Ошибка Gemini API ({resp.status_code}): {resp.text}", flush=True)
-            return ""
-        data = resp.json()
-        summary = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        return html.escape(summary)
-    except Exception as e:
-        print(f"Ошибка суммаризации через Gemini: {e}", flush=True)
-        return ""
+    for attempt in range(1, 4):  # 3 попытки
+        try:
+            print(f"Запрос к Gemini (попытка {attempt}/3)...", flush=True)
+            resp = requests.post(url, json=payload, timeout=60)
+            if resp.ok:
+                data = resp.json()
+                summary = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                return html.escape(summary)
+            else:
+                print(
+                    f"Ошибка Gemini API ({resp.status_code}) на попытке {attempt}: {resp.text}",
+                    flush=True,
+                )
+        except Exception as e:
+            print(f"Сбой запроса к Gemini на попытке {attempt}: {e}", flush=True)
+
+        if attempt < 3:
+            time.sleep(5)  # Пауза перед следующей попыткой
+
+    return ""
 
 
 def send_telegram(text):
