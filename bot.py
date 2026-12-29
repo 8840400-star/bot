@@ -31,6 +31,8 @@ CHECK_INTERVAL = 3600  # 1 час (в секундах)
 TIMEZONE = ZoneInfo("Europe/Berlin")
 MAX_POSTS_PER_RUN = 1
 TEST_MODE = False  # False = публикация только новых
+# Своя картинка (прямая ссылка на jpg/png). Пусто = картинка из RSS
+IMAGE_URL = os.getenv("IMAGE_URL", "").strip()
 
 # --- ИСТОЧНИКИ RSS ---
 SOURCES = [
@@ -138,9 +140,14 @@ def summarize_with_gemini(title, desc):
 
     prompt = (
         "Ты редактор Telegram-канала про здоровье и похудение.\n"
-        "На основе заголовка и описания статьи напиши краткую выжимку "
-        "на русском языке (2–3 законченных предложения).\n"
-        "Не используй markdown-разметку. Начинай сразу с сути.\n"
+        "Напиши пост на русском по заголовку и описанию статьи.\n"
+        "Строго такой вид:\n"
+        "цепляющая первая фраза с одним эмодзи\n"
+        "(пустая строка)\n"
+        "2–3 коротких пункта, каждый с новой строки и начинается с 🔹\n"
+        "(пустая строка)\n"
+        "короткий вопрос к читателю и 👇\n\n"
+        "Не длиннее 600 знаков. Без markdown и ссылок.\n"
         "Не добавляй фактов, которых нет в описании.\n\n"
         f"Заголовок: {title}\n"
         f"Описание: {desc}"
@@ -192,18 +199,8 @@ def summarize_with_gemini(title, desc):
 
 
 # --- ОТПРАВКА В TELEGRAM ---
-def send_telegram_message(text):
-    if not TELEGRAM_TOKEN or not CHAT_ID:
-        logging.error("Не заданы TELEGRAM_TOKEN или CHAT_ID!")
-        return False
-
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": False,
-    }
+def telegram_request(method, payload):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{method}"
     try:
         resp = requests.post(url, json=payload, timeout=20)
         if resp.status_code == 200:
@@ -217,12 +214,50 @@ def send_telegram_message(text):
     return False
 
 
-def format_post(source_name, title, pub_date, link, summary_ru):
+def send_post(text, image):
+    if not TELEGRAM_TOKEN or not CHAT_ID:
+        logging.error("Не заданы TELEGRAM_TOKEN или CHAT_ID!")
+        return False
+
+    # Картинка сверху, текст под ней (подпись максимум 1024 знака)
+    if image and len(text) <= 1024:
+        payload = {
+            "chat_id": CHAT_ID,
+            "photo": image,
+            "caption": text,
+            "parse_mode": "HTML",
+        }
+        if telegram_request("sendPhoto", payload):
+            return True
+
+    # Запасной вариант: только текст, без развёрнутого превью
+    return telegram_request("sendMessage", {
+        "chat_id": CHAT_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": True},
+    })
+
+
+def find_image(item):
+    if IMAGE_URL:
+        return IMAGE_URL
+    for el in item:
+        tag = el.tag.split("}")[-1]
+        url = el.get("url", "")
+        kind = el.get("type", "") or el.get("medium", "")
+        if tag in ("enclosure", "content", "thumbnail") and url:
+            if tag == "thumbnail" or kind.startswith("image"):
+                return url
+    match = re.search(
+        r'<img[^>]+src="([^"]+)"', item.findtext("description") or ""
+    )
+    return match.group(1) if match else ""
+
+
+def format_post(summary_ru, link):
     return (
-        f"<b>{html.escape(source_name)}</b>\n\n"
         f"{html.escape(summary_ru)}\n\n"
-        f"<i>{html.escape(title)}</i>\n"
-        f"{html.escape(pub_date)}\n"
         f'<a href="{html.escape(link)}">Читать статью</a>'
     )
 
@@ -256,7 +291,6 @@ def fetch_and_process():
             title = clean_html(item.findtext("title"))
             link = (item.findtext("link") or "").strip()
             desc = clean_html(item.findtext("description"))
-            pub_date = (item.findtext("pubDate") or "").strip()
 
             if not link or (not TEST_MODE and link in seen):
                 continue
@@ -270,9 +304,9 @@ def fetch_and_process():
                 logging.warning("Нет перевода, попробую в следующий раз.")
                 break
 
-            message = format_post(name, title, pub_date, link, summary_ru)
+            message = format_post(summary_ru, link)
 
-            if send_telegram_message(message):
+            if send_post(message, find_image(item)):
                 seen.add(link)
                 save_seen(seen)
                 posts_sent += 1
