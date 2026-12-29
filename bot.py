@@ -31,10 +31,13 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 SEEN_FILE = "seen_links.json"
 CHECK_INTERVAL = 3600  # 1 час (в секундах)
 TIMEZONE = ZoneInfo("Europe/Berlin")
-MAX_AGE_DAYS = 3  # берём только то, что вышло за последние 3 дня
+MAX_AGE_DAYS = 7  # берём материалы за последние 7 дней
 PER_SOURCE = 3  # сколько свежих материалов брать с каждого источника
 # Своя картинка для статей (не для видео). Пусто = картинка из RSS
 IMAGE_URL = os.getenv("IMAGE_URL", "").strip()
+# Подпись со ссылкой на канал в конце каждого поста
+CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/ParagrafUA_DE").strip()
+CHANNEL_TITLE = os.getenv("CHANNEL_TITLE", "ЗаконыПравоДокументы").strip()
 
 # --- НОВОСТНЫЕ ЛЕНТЫ (официальные и правовые сайты Германии) ---
 NEWS_SOURCES = [
@@ -43,16 +46,20 @@ NEWS_SOURCES = [
         "https://www.bundesregierung.de/service/rss/breg-de/1151242/feed.xml",
     ),
     (
-        "BAMF",
-        "https://www.bamf.de/SiteGlobals/Functions/RSS/DE/Feed/RSSNewsfeed_Meldungen.xml",
-    ),
-    (
         "Legal Tribune Online",
         "https://www.lto.de/nachrichten-rss/rss/feed.xml",
     ),
     (
         "Finanztip",
-        "https://www.finanztip.de/rss-feed-full/",
+        "https://news.google.com/rss/search?q=site:finanztip.de&hl=de&gl=DE&ceid=DE:de",
+    ),
+    (
+        "Verbraucherzentrale",
+        "https://news.google.com/rss/search?q=site:verbraucherzentrale.de&hl=de&gl=DE&ceid=DE:de",
+    ),
+    (
+        "BAMF и соцправо DE",
+        "https://news.google.com/rss/search?q=site:bamf.de+OR+site:bmas.de+OR+site:arbeitsagentur.de+OR+Einb%C3%BCrgerung+OR+Jobcenter&hl=de&gl=DE&ceid=DE:de",
     ),
     (
         "Google News DE",
@@ -106,7 +113,7 @@ archive_msg_id = None
 
 
 def load_seen():
-    """Список [ссылка, заголовок] в порядке публикации."""
+    """Список [ссылка, заголовок, источник] в порядке публикации."""
     global archive_msg_id
 
     if TELEGRAM_TOKEN and ARCHIVE_CHAT_ID:
@@ -133,7 +140,9 @@ def load_seen():
                             timeout=20,
                         )
                         if dl.status_code == 200:
-                            data = [x for x in dl.json() if isinstance(x, list)]
+                            data = [
+                                x for x in dl.json() if isinstance(x, list) and len(x) >= 2
+                            ]
                             logging.info(
                                 f"Загружено из архива Telegram: {len(data)} записей."
                             )
@@ -149,7 +158,9 @@ def load_seen():
     if os.path.exists(SEEN_FILE):
         try:
             with open(SEEN_FILE, "r", encoding="utf-8") as f:
-                return [x for x in json.load(f) if isinstance(x, list)]
+                return [
+                    x for x in json.load(f) if isinstance(x, list) and len(x) >= 2
+                ]
         except Exception as e:
             logging.error(f"Ошибка чтения {SEEN_FILE}: {e}")
     return []
@@ -325,7 +336,7 @@ def youtube_channel_id(url):
 
 
 def collect_candidates(seen):
-    links = {link for link, _ in seen}
+    links = {entry[0] for entry in seen if entry}
     feeds = [(name, url, False) for name, url in NEWS_SOURCES]
     for channel in YOUTUBE_CHANNELS:
         channel_id = youtube_channel_id(channel)
@@ -368,7 +379,7 @@ def choose_and_write(candidates, recent_titles):
         "Формат поста: цепляющая первая фраза с эмодзи, пустая строка, "
         "2–4 коротких пункта с 🔹 каждый с новой строки, пустая строка, "
         "короткий вывод или вопрос читателю со знаком ? и затем 👇.\n"
-        "СТРОГО не длиннее 850 знаков (чтобы с ссылкой было до 1000 символов), "
+        "СТРОГО не длиннее 800 знаков (чтобы со всеми ссылками было до 1000 символов), "
         "без markdown, без HTML-тегов и без ссылок. Вырезай из описаний YouTube "
         "номера телефонов, контакты адвокатов и призывы подписаться. Пиши только "
         "факты из заголовка и описания, ничего не выдумывай.\n"
@@ -410,8 +421,8 @@ def choose_and_write(candidates, recent_titles):
                         logging.info("Подходящих правовых материалов пока нет.")
                         return None, ""
                     post = data["post"].strip()
-                    if len(post) > 900:
-                        post = post[:897].rsplit(" ", 1)[0].rstrip(".,;:-") + "..."
+                    if len(post) > 850:
+                        post = post[:847].rsplit(" ", 1)[0].rstrip(".,;:-") + "..."
                     if 1 <= number <= len(candidates) and post:
                         return candidates[number - 1], post
                 logging.warning("Gemini дал неподходящий ответ.")
@@ -479,11 +490,25 @@ def send_post(text, image):
 
 
 def format_post(text, item):
+    lines = text.strip().split("\n", 1)
+    if len(lines) == 2:
+        body = f"<b>{html.escape(lines[0])}</b>\n{html.escape(lines[1])}"
+    else:
+        body = html.escape(text.strip())
+
     label = "Смотреть видео" if item["video"] else "Читать статью"
+    footer = ""
+    if CHANNEL_URL:
+        footer = (
+            f'\n\n👉 <a href="{html.escape(CHANNEL_URL)}">'
+            f"{html.escape(CHANNEL_TITLE)}</a>"
+        )
+
     return (
-        f"{html.escape(text)}\n\n"
+        f"{body}\n\n"
         f'<a href="{html.escape(item["link"])}">{label}</a>\n'
         f"<i>{html.escape(item['source'])}</i>"
+        f"{footer}"
     )
 
 
@@ -494,17 +519,36 @@ def fetch_and_process():
     logging.info(f"Проверка новостей ({now_str})...")
 
     candidates = collect_candidates(seen)
-    logging.info(f"Кандидатов: {len(candidates)}")
+    logging.info(f"Кандидатов всего: {len(candidates)}")
     if not candidates:
         return
 
-    item, text = choose_and_write(candidates, [t for _, t in seen[-15:]])
+    # Запрещаем публиковать два поста подряд с одного и того же источника
+    last_source = seen[-1][2] if seen and len(seen[-1]) >= 3 else ""
+    if last_source:
+        other_candidates = [
+            c for c in candidates
+            if c["source"].strip().lower() != last_source.strip().lower()
+        ]
+        if not other_candidates:
+            logging.info(
+                f"Других источников кроме «{last_source}» сейчас нет, пропускаю цикл."
+            )
+            return
+        logging.info(
+            f"Исключён прошлый источник «{last_source}» "
+            f"(осталось кандидатов: {len(other_candidates)})."
+        )
+        candidates = other_candidates
+
+    recent_titles = [entry[1] for entry in seen[-15:] if len(entry) >= 2]
+    item, text = choose_and_write(candidates, recent_titles)
     if not item:
         logging.warning("Пост не готов, попробую в следующий раз.")
         return
 
     if send_post(format_post(text, item), item["image"]):
-        seen.append([item["link"], item["title"]])
+        seen.append([item["link"], item["title"], item["source"]])
         save_seen(seen)
 
 
