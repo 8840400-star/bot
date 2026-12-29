@@ -13,22 +13,29 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 
-# --- ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ (из Render) ---
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# --- ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ (из настроек Render) ---
+TELEGRAM_BOT_TOKEN = (
+    os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN", "")
+).strip()
+TELEGRAM_CHAT_ID = (
+    os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID", "")
+).strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
-# Ссылки на RSS-ленты (можно задать через запятую в env RSS_URLS)
 DEFAULT_RSS = "https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml"
-RSS_URLS = [u.strip() for u in os.getenv("RSS_URLS", DEFAULT_RSS).split(",") if u.strip()]
+RSS_URLS = [
+    u.strip()
+    for u in os.getenv("RSS_URLS", DEFAULT_RSS).split(",")
+    if u.strip()
+]
 
-# Интервал публикаций: 2 часа (7200 секунд)
-POST_INTERVAL_SECONDS = 2 * 60 * 60
+# Интервал публикаций в секундах (по умолчанию 2 часа = 7200 сек)
+POST_INTERVAL_SECONDS = int(os.getenv("POST_INTERVAL_SECONDS", 2 * 60 * 60))
 
-# Актуальная модель Gemini для попытки перевода
-GEMINI_MODELS = ["gemini-3.8-flash"]
+# Модель Gemini
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 
-# Память уже опубликованных ссылок (чтобы не дублировать)
+# Хранилище уже отправленных ссылок (в памяти)
 posted_links = set()
 
 
@@ -36,6 +43,7 @@ posted_links = set()
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.end_headers()
         self.wfile.write(b"Bot is running")
 
@@ -50,11 +58,12 @@ def run_health_server():
     server.serve_forever()
 
 
-# --- ПАРСИНГ RSS ---
+# --- ПОЛУЧЕНИЕ НОВОСТИ ИЗ RSS ---
 def fetch_latest_news():
+    headers = {"User-Agent": "Mozilla/5.0"}
     for url in RSS_URLS:
         try:
-            resp = requests.get(url, timeout=15)
+            resp = requests.get(url, headers=headers, timeout=15)
             resp.raise_for_status()
             root = ET.fromstring(resp.content)
             for item in root.findall(".//item"):
@@ -68,40 +77,41 @@ def fetch_latest_news():
     return None
 
 
-# --- ПОПЫТКА ПЕРЕВОДА ЧЕРЕЗ GEMINI ---
+# --- ПОПЫТКА ПЕРЕВОДА ЧЕРЕЗ GEMINI (1 ПОПЫТКА, БЕЗ СПАМА) ---
 def try_translate_with_gemini(title, description):
     if not GEMINI_API_KEY:
-        logging.warning("GEMINI_API_KEY не задан — публикуем оригинал.")
+        logging.info("GEMINI_API_KEY не задан — отправляем оригинал.")
         return None
 
     prompt = (
-        "Переведи на русский язык и сделай короткий, понятный новостной пост (заголовок + 2-3 предложения сути) "
-        "без лишних вступлений.\n\n"
+        "Переведи на русский язык и сделай короткий новостной пост "
+        "(заголовок + 2-3 предложения сути) без лишних вступлений.\n\n"
         f"Заголовок: {title}\n"
         f"Текст: {description}"
     )
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}]
-    }
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    )
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
 
-    for model in GEMINI_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
-        for attempt in range(1, 3):
-            try:
-                logging.info(f"Запрос к Gemini ({model}, попытка {attempt}/2)...")
-                resp = requests.post(url, json=payload, timeout=20)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    if text:
-                        logging.info("Перевод от Gemini успешно получен.")
-                        return text
-                else:
-                    logging.warning(f"Gemini ({model}) вернул {resp.status_code}: {resp.text[:150]}")
-            except Exception as e:
-                logging.warning(f"Сбой Gemini ({model}, попытка {attempt}/2): {e}")
-            time.sleep(5)
+    try:
+        logging.info(f"Запрос к Gemini ({GEMINI_MODEL})...")
+        resp = requests.post(url, json=payload, timeout=20)
+        if resp.status_code == 200:
+            data = resp.json()
+            candidates = data.get("candidates", [])
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts", [])
+                if parts and parts[0].get("text"):
+                    logging.info("Перевод успешно получен.")
+                    return parts[0]["text"].strip()
+        logging.warning(
+            f"Gemini вернул {resp.status_code} — публикуем оригинал."
+        )
+    except Exception as e:
+        logging.warning(f"Сбой запроса к Gemini ({e}) — публикуем оригинал.")
 
     return None
 
@@ -118,6 +128,7 @@ def send_to_telegram(text):
         "text": text,
         "disable_web_page_preview": False,
     }
+
     try:
         resp = requests.post(url, json=payload, timeout=15)
         if resp.status_code == 200:
@@ -126,12 +137,16 @@ def send_to_telegram(text):
         logging.error(f"Ошибка Telegram ({resp.status_code}): {resp.text}")
     except Exception as e:
         logging.error(f"Сбой при отправке в Telegram: {e}")
+
     return False
 
 
 # --- ОСНОВНОЙ ЦИКЛ ---
 def main_loop():
-    logging.info("Бот запущен. Интервал публикаций: раз в 2 часа.")
+    logging.info(
+        f"Бот запущен. Интервал: {POST_INTERVAL_SECONDS} сек. "
+        f"Модель: {GEMINI_MODEL}"
+    )
     while True:
         try:
             news = fetch_latest_news()
@@ -142,23 +157,23 @@ def main_loop():
                 desc = news["description"]
                 link = news["link"]
 
+                # Пробуем перевести; если не вышло — берём оригинал
                 translated = try_translate_with_gemini(title, desc)
-
                 if translated:
                     message = f"{translated}\n\n🔗 {link}"
+                elif desc:
+                    message = f"{title}\n\n{desc}\n\n🔗 {link}"
                 else:
-                    logging.warning(f"Публикуем оригинал без перевода: {title}")
-                    if desc:
-                        message = f"{title}\n\n{desc}\n\n🔗 {link}"
-                    else:
-                        message = f"{title}\n\n🔗 {link}"
+                    message = f"{title}\n\n🔗 {link}"
 
+                # Отправка в Telegram сработает в любом случае
                 if send_to_telegram(message):
                     posted_links.add(link)
+
         except Exception as e:
             logging.error(f"Неожиданная ошибка в цикле: {e}")
 
-        logging.info(f"Ждём {POST_INTERVAL_SECONDS // 3600} ч. до следующей публикации...")
+        logging.info(f"Пауза {POST_INTERVAL_SECONDS} сек. до следующей проверки...")
         time.sleep(POST_INTERVAL_SECONDS)
 
 
