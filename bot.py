@@ -74,7 +74,6 @@ YOUTUBE_CHANNELS = [
     "https://www.youtube.com/channel/UCa-ZSqP7cXtE33UqeIA6qog",  # Адвокат Сергей Баранов
     "https://www.youtube.com/@eugenschmidtru",  # Евгений Шмидт — законы и реформы ФРГ
     "https://www.youtube.com/channel/UCQ2v5Wgyo96OHgF7aJoCKFg",  # Страхование в Германии
-    "https://www.youtube.com/channel/UCnvuecuTIga4fF4EUlBY3aQ",  # Артём Шевцов | Переезд в Германию
 ]
 
 HEADERS = {
