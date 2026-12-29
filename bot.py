@@ -27,7 +27,7 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 
 # --- ОСНОВНЫЕ НАСТРОЙКИ ---
 SEEN_FILE = "seen_links.json"
-CHECK_INTERVAL = 3600  # 1 час (в секундах)
+CHECK_INTERVAL = 8600  # 1 час (в секундах)
 TIMEZONE = ZoneInfo("Europe/Berlin")
 MAX_POSTS_PER_RUN = 1
 TEST_MODE = False  # False = публикация только новых
