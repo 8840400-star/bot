@@ -284,7 +284,9 @@ def record_seen_item(link, title, source):
             return
         seen.append([link, title, source])
         save_seen(seen)
-        # --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+
+
+# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
 def clean_html(text):
     if not text:
         return ""
@@ -618,7 +620,9 @@ def write_manual_post(item):
     if not data:
         return "", ""
     return normalize_post_fields(data)
-    # --- АВАТАРКА КАНАЛА КАК ЗАПАСНАЯ КАРТИНКА ---
+
+
+# --- АВАТАРКА КАНАЛА КАК ЗАПАСНАЯ КАРТИНКА ---
 cached_avatar_bytes = None
 
 
@@ -950,7 +954,9 @@ def extract_article_data(url):
         "image": image,
         "video": False,
     }, "", domain
-    # --- РУЧНОЙ РЕЖИМ: ОБРАБОТКА СООБЩЕНИЙ И ПРОСЛУШИВАНИЕ ---
+
+
+# --- РУЧНОЙ РЕЖИМ: ОБРАБОТКА СООБЩЕНИЙ И ПРОСЛУШИВАНИЕ ---
 def handle_manual_message(chat_id, text, entities):
     stripped = text.strip()
     if stripped.lower() in ("/start", "/help"):
@@ -1136,6 +1142,10 @@ def fetch_and_process():
         )
         candidates = other_candidates
 
+    # Выводим в лог заголовки кандидатов, которые реально уходят в Gemini
+    for i, c in enumerate(candidates, 1):
+        logging.info(f"  [{i}] {c['source']}: {c['title']}")
+
     recent_titles = [entry[1] for entry in seen[-15:] if len(entry) >= 2]
     item, text, question = choose_and_write(candidates, recent_titles)
     if not item:
@@ -1169,4 +1179,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
